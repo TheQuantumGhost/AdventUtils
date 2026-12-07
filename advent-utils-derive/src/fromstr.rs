@@ -1,8 +1,8 @@
 use super::SResult;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
-use syn::{Data, DeriveInput, Fields, LitStr};
+use quote::{ToTokens, format_ident, quote};
+use syn::{Attribute, Data, DeriveInput, Fields, LitStr};
 
 enum Segment {
     Literal(String),
@@ -12,37 +12,87 @@ enum Segment {
 pub(crate) fn derive_proc_macro_impl(input: &DeriveInput) -> SResult<TokenStream> {
     let name = &input.ident;
 
-    let template = find_format_lit(input)?;
-    let segments = tokenize(&template)?;
+    let body = match &input.data {
+        Data::Struct(data) => {
+            let template = find_format_lit(&input.attrs, name)?;
+            parse_body(&template, &data.fields, quote! { Self })?
+        }
+        Data::Enum(data) => {
+            if let Some(attr) = input.attrs.iter().find(|a| a.path().is_ident("format")) {
+                return Err(syn::Error::new_spanned(
+                    attr,
+                    "on an enum, put #[format(\"...\")] on each variant instead",
+                ));
+            }
+            if data.variants.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    "FromStr can't be derived for an enum with no variants",
+                ));
+            }
 
-    let fields = match &input.data {
-        Data::Struct(data) => &data.fields,
-        _ => {
+            // Try each variant in declaration order; the first that parses wins.
+            let mut attempts = TokenStream2::new();
+            for variant in &data.variants {
+                let ident = &variant.ident;
+                let template = find_format_lit(&variant.attrs, ident)?;
+                let body = parse_body(&template, &variant.fields, quote! { Self::#ident })?;
+                attempts.extend(quote! {
+                    let attempt = |s: &str| -> ::std::result::Result<Self, advent_utils::ParseError> {
+                        #body
+                    };
+                    if let ::std::result::Result::Ok(value) = attempt(s) {
+                        return ::std::result::Result::Ok(value);
+                    }
+                });
+            }
+
+            quote! {
+                #attempts
+                ::std::result::Result::Err(advent_utils::ParseError::NoMatchingVariant(
+                    s.trim().to_string(),
+                ))
+            }
+        }
+        Data::Union(_) => {
             return Err(syn::Error::new_spanned(
                 name,
-                "FromStr can only be derived for structs",
+                "FromStr can only be derived for structs and enums",
             ));
         }
     };
+
+    let expanded = quote! {
+        impl ::std::str::FromStr for #name {
+            type Err = advent_utils::ParseError;
+            fn from_str(s: &str) -> ::std::result::Result<Self, Self::Err> {
+                #body
+            }
+        }
+    };
+    Ok(expanded.into())
+}
+
+/// The code that parses `s` with `template` into `fields`, building the value
+/// with `path` (`Self` for a struct, `Self::Variant` for an enum variant). It
+/// evaluates to a `Result<Self, ParseError>`, returning early on errors.
+fn parse_body(template: &LitStr, fields: &Fields, path: TokenStream2) -> SResult<TokenStream2> {
+    let segments = tokenize(template)?;
 
     let placeholder_count = segments
         .iter()
         .filter(|s| matches!(s, Segment::Field))
         .count();
-    let field_count = match fields {
-        Fields::Named(f) => f.named.len(),
-        Fields::Unnamed(f) => f.unnamed.len(),
-        Fields::Unit => 0,
-    };
+    let field_count = fields.len();
     if placeholder_count != field_count {
         return Err(syn::Error::new_spanned(
-            &template,
+            template,
             format!(
                 "expected {field_count} placeholder(s) for {field_count} field(s), but the template has {placeholder_count}"
             ),
         ));
     }
-    reject_adjacent_fields(&segments, &template)?;
+    reject_adjacent_fields(&segments, template)?;
 
     // (variable ident, field type) per placeholder, in declaration/template order
     let vars: Vec<(syn::Ident, &syn::Type)> = match fields {
@@ -62,45 +112,36 @@ pub(crate) fn derive_proc_macro_impl(input: &DeriveInput) -> SResult<TokenStream
 
     let statements = codegen_statements(&segments, &vars);
 
+    let idents = vars.iter().map(|(ident, _)| ident);
     let construct = match fields {
-        Fields::Named(_) => {
-            let idents = vars.iter().map(|(ident, _)| ident);
-            quote! { Self { #(#idents),* } }
-        }
-        Fields::Unnamed(_) => {
-            let idents = vars.iter().map(|(ident, _)| ident);
-            quote! { Self ( #(#idents),* ) }
-        }
-        Fields::Unit => quote! { Self },
+        Fields::Named(_) => quote! { #path { #(#idents),* } },
+        Fields::Unnamed(_) => quote! { #path ( #(#idents),* ) },
+        Fields::Unit => path,
     };
 
-    let expanded = quote! {
-        impl ::std::str::FromStr for #name {
-            type Err = advent_utils::ParseError;
-            fn from_str(s: &str) -> ::std::result::Result<Self, Self::Err> {
-                #[allow(unused_mut)]
-                let mut rest: &str = s.trim();
-                #statements
-                if !rest.is_empty() {
-                    return ::std::result::Result::Err(
-                        advent_utils::ParseError::TrailingInput(rest.to_string())
-                    );
-                }
-                ::std::result::Result::Ok(#construct)
-            }
+    Ok(quote! {
+        #[allow(unused_mut)]
+        let mut rest: &str = s.trim();
+        #statements
+        if !rest.is_empty() {
+            return ::std::result::Result::Err(
+                advent_utils::ParseError::TrailingInput(rest.to_string())
+            );
         }
-    };
-    Ok(expanded.into())
+        ::std::result::Result::Ok(#construct)
+    })
 }
 
-fn find_format_lit(input: &DeriveInput) -> SResult<LitStr> {
-    for attr in &input.attrs {
+/// The `#[format("...")]` literal among `attrs`; `owner` is what to point at if
+/// it is missing.
+fn find_format_lit(attrs: &[Attribute], owner: impl ToTokens) -> SResult<LitStr> {
+    for attr in attrs {
         if attr.path().is_ident("format") {
             return attr.parse_args::<LitStr>();
         }
     }
     Err(syn::Error::new_spanned(
-        &input.ident,
+        owner,
         "missing #[format(\"...\")] attribute required by #[derive(FromStr)]",
     ))
 }

@@ -1,9 +1,18 @@
 use std::convert::Infallible;
 use std::fmt;
 
+/// Parsing from a single character, as [`FromStr`](std::str::FromStr) parses
+/// from a string. Used by [`read_grid`](crate::parsing::read_grid) and derived with
+/// [`FromChar`](macro@crate::FromChar).
 pub trait FromChar: Sized {
+    /// The error returned for a character that doesn't parse.
     type Err;
 
+    /// Parses `c` as `Self`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Err`] if `c` isn't a valid `Self`.
     fn from_char(c: char) -> Result<Self, Self::Err>;
 }
 
