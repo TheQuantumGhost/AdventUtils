@@ -1,0 +1,7 @@
+[workspace]
+members = ["advent-utils", "advent-utils-derive"]
+resolver = "3"
+
+[workspace.dependencies]
+advent-utils = { path = "./advent-utils" }
+advent-utils-derive = { path = "./advent-utils-derive" }
