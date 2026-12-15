@@ -1,6 +1,6 @@
 use std::{fs::read_to_string, str::FromStr};
 
-use crate::{FromChar, Grid};
+use crate::{FromChar, Grid, grid::ParseGridError};
 
 /// The result of the file-reading functions, such as [`read_list`].
 pub type IOResult<T> = std::io::Result<T>;
@@ -127,12 +127,13 @@ where
     read_list_sep(path, ",")
 }
 
-/// Parses the file as a grid of characters, one `T` per character.
+/// Parses the file as a grid of characters, one `T` per character. See
+/// [`read_grid_str`].
 ///
 /// # Errors
 ///
-/// Returns an error if the file can't be read, or if [`FromChar::from_char`]
-/// fails on a character; parse errors are wrapped in a [`std::io::Error`] with
+/// Returns an error if the file can't be read, or if the contents don't parse
+/// as a grid; the [`ParseGridError`] is wrapped in a [`std::io::Error`] with
 /// `io::Error::other`.
 pub fn read_grid<T>(path: &str) -> IOResult<Grid<T>>
 where
@@ -142,23 +143,22 @@ where
     read_grid_str(&read_to_string(path)?).map_err(std::io::Error::other)
 }
 
-/// Parses a string as a grid of characters, one `T` per character.
+/// Parses a string as a grid of characters, one `T` per character: the same
+/// as `s.parse::<Grid<T>>()`. Blank lines around the grid are skipped; see the
+/// `FromStr` impl on [`Grid`] for the details.
 ///
 /// # Errors
 ///
-/// Returns the first error from [`FromChar::from_char`] on a character.
-pub fn read_grid_str<T>(s: &str) -> Result<Grid<T>, T::Err>
+/// Returns a [`ParseGridError`]: [`Cell`](ParseGridError::Cell) with the
+/// position and the error from [`FromChar::from_char`] for a character that
+/// doesn't parse, or [`Ragged`](ParseGridError::Ragged) for a row that isn't
+/// as long as the first.
+pub fn read_grid_str<T>(s: &str) -> Result<Grid<T>, ParseGridError<T::Err>>
 where
     T: FromChar,
+    T::Err: std::error::Error,
 {
-    let cols = s.lines().next().map(str::len).unwrap_or(0);
-    let vec = s
-        .lines()
-        .filter(|line| !line.is_empty())
-        .flat_map(str::chars)
-        .map(T::from_char)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Grid::from_vec(vec, cols))
+    s.parse()
 }
 
 /// Parses the file split on blank lines into blocks, each parsed as `T`.

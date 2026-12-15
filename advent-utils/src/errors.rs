@@ -1,4 +1,4 @@
-use std::num::ParseIntError;
+use std::{error::Error, num::ParseIntError};
 use thiserror::Error;
 
 /// The error type of the [`FromStr`](macro@crate::FromStr) and
@@ -44,4 +44,38 @@ pub enum ParseError {
     #[error("Miscellaneous")]
     /// Any other error.
     Misc,
+}
+
+/// Why a string didn't parse as a [`Grid`](crate::Grid), from its
+/// [`FromStr`](std::str::FromStr) impl and
+/// [`read_grid_str`](crate::parsing::read_grid_str). `E` is the cell type's
+/// [`FromChar::Err`](crate::FromChar::Err).
+///
+/// Rows and columns count from 0, like grid positions, and skip the blank
+/// lines before the grid.
+#[derive(Clone, PartialEq, Eq, Debug, Error)]
+pub enum ParseGridError<E: Error> {
+    #[error("error parsing cell ({col}, {row}): {error}")]
+    /// A character that the cell type couldn't parse. The cell's own error
+    /// is also the [`source`](Error::source) of this one.
+    Cell {
+        /// The row of the character, `y`.
+        row: usize,
+        /// The column of the character, `x`, counted in `char`s.
+        col: usize,
+        /// The cell type's error for this character.
+        #[source]
+        error: E,
+    },
+    #[error("row {row} has a different length, expected {expected} and got {found}")]
+    /// A row that isn't as long as the first one. A blank line inside the
+    /// grid is a row of length 0.
+    Ragged {
+        /// The row that differs, `y`.
+        row: usize,
+        /// The length of the first row, in `char`s.
+        expected: usize,
+        /// The length of this row, in `char`s.
+        found: usize,
+    },
 }

@@ -1,7 +1,7 @@
 //! Tests for `#[derive(FromStr)]`, used from outside the crate as puzzle code
 //! uses it.
 
-use advent_utils::{FromStr, ParseError, math::Vec2};
+use advent_utils::{FromChar, FromStr, Grid, ParseError, math::Vec2};
 
 /// advent2026 day 5's buttons. The catch-all `[{}]` comes last, because the
 /// variants are tried in order.
@@ -130,5 +130,42 @@ fn struct_reports_why_it_failed() {
         Err(ParseError::FieldError(
             ParseError::NoMatchingVariant("near B".to_string()).to_string()
         ))
+    );
+}
+
+/// advent2026 day 12's rooms: grids as fields of a derived `FromStr`, which
+/// works because `Grid<T>` is `FromStr` when `T: FromChar`.
+#[derive(Debug, FromStr)]
+#[format("Room \"{}\":\n\n{}\n\n{}")]
+struct Room {
+    name: char,
+    recursive: Grid<char>,
+    mundane: Grid<Cell>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromChar)]
+enum Cell {
+    #[c = '#']
+    Wall,
+    #[c = '.']
+    Empty,
+}
+
+#[test]
+fn grids_as_derived_fields() {
+    let room: Room = "Room \"A\":\n\nAB\nCD\n\n#.#\n...\n".parse().unwrap();
+    assert_eq!(room.name, 'A');
+    assert_eq!(room.recursive.to_string(), "AB\nCD");
+    assert_eq!(room.mundane.size(), Vec2::from((3, 2)));
+    assert_eq!(room.mundane[(1, 0)], Cell::Empty);
+    assert_eq!(room.mundane[(2, 0)], Cell::Wall);
+}
+
+#[test]
+fn a_bad_grid_field_reports_the_cell() {
+    let err = "Room \"A\":\n\nAB\nCD\n\n#?#\n...".parse::<Room>().unwrap_err();
+    assert_eq!(
+        err,
+        ParseError::FieldError("error parsing cell (1, 0): Unexpected char, got: ?".to_string())
     );
 }

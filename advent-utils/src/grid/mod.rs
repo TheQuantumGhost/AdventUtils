@@ -2,6 +2,8 @@ use std::marker::PhantomData;
 
 use crate::math::{Vec2, Vector};
 
+pub use crate::errors::ParseGridError;
+
 mod iter;
 mod order;
 mod traits;

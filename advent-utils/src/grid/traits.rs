@@ -1,13 +1,14 @@
 use std::{
+    error::Error,
     fmt::{self, Write},
+    marker::PhantomData,
     ops,
+    str::FromStr,
 };
 
-use std::marker::PhantomData;
+use crate::{FromChar, math::Vec2};
 
-use crate::math::Vec2;
-
-use super::{Grid, Order};
+use super::{Grid, Order, ParseGridError, RowMajor};
 
 impl<T, O: Order> ops::Index<Vec2<usize>> for Grid<T, O> {
     type Output = T;
@@ -127,11 +128,7 @@ impl<T, O: Order> Grid<T, O> {
     /// Writes the cells row by row, each turned into text by `show`: side by
     /// side if every cell is at most one character, otherwise spaced out and
     /// padded per column. See the [`Display`](fmt::Display) impl.
-    fn write_layout(
-        &self,
-        f: &mut fmt::Formatter<'_>,
-        show: impl Fn(&T) -> String,
-    ) -> fmt::Result {
+    fn write_layout(&self, f: &mut fmt::Formatter<'_>, show: impl Fn(&T) -> String) -> fmt::Result {
         let cells: Vec<Vec<String>> = (0..self.rows)
             .map(|y| self.iter_row(y).map(&show).collect())
             .collect();
@@ -181,11 +178,186 @@ impl<T, O: Order> Grid<T, O> {
     }
 }
 
+/// Parses a grid with one cell per character, one row per line, using
+/// [`FromChar`]. The grid is [`RowMajor`], as the text is.
+///
+/// - Blank lines (empty or only whitespace) before and after the grid are
+///   skipped. The other lines are kept whole, because a space can be a cell.
+/// - Every row must be as long as the first, counted in `char`s. A blank line
+///   inside the grid is a row of length 0, so two grids separated by a blank
+///   line are an error rather than one grid.
+/// - An input with no rows gives an empty grid.
+///
+/// ```
+/// # use advent_utils::Grid;
+/// let grid: Grid<char> = "\n#.#\n..#\n".parse().unwrap();
+/// assert_eq!((grid.cols(), grid.rows()), (3, 2));
+/// assert_eq!(grid.to_string(), "#.#\n..#");
+/// ```
+///
+/// # Errors
+///
+/// [`ParseGridError::Ragged`] for a row of the wrong length, and
+/// [`ParseGridError::Cell`] for a character that [`FromChar::from_char`]
+/// rejects, with its position. Each row's length is checked before its cells
+/// are parsed.
+impl<T: FromChar> FromStr for Grid<T, RowMajor>
+where
+    T::Err: Error,
+{
+    type Err = ParseGridError<T::Err>;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let is_blank = |line: &str| line.trim().is_empty();
+        let lines: Vec<&str> = s.lines().collect();
+        let first = lines.iter().position(|line| !is_blank(line));
+        let last = lines.iter().rposition(|line| !is_blank(line));
+        let lines = match (first, last) {
+            (Some(first), Some(last)) => &lines[first..=last],
+            _ => &[][..],
+        };
+
+        let cols = lines.first().map_or(0, |line| line.chars().count());
+        let mut data = Vec::with_capacity(lines.len() * cols);
+
+        for (row, line) in lines.iter().enumerate() {
+            let found = line.chars().count();
+            if found != cols {
+                return Err(ParseGridError::Ragged {
+                    row,
+                    expected: cols,
+                    found,
+                });
+            }
+            for (col, c) in line.chars().enumerate() {
+                let cell = T::from_char(c).map_err(|error| ParseGridError::Cell { row, col, error })?;
+                data.push(cell);
+            }
+        }
+
+        Ok(Self {
+            data,
+            rows: lines.len(),
+            cols,
+            _order: PhantomData,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::marker::PhantomData;
 
-    use super::super::{ColMajor, Grid};
+    use std::error::Error;
+
+    use super::super::{ColMajor, Grid, ParseGridError};
+    use crate::{FromChar, ParseError};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, FromChar)]
+    enum Tile {
+        #[c = '.']
+        Open,
+        #[c = '#']
+        Wall,
+    }
+
+    #[test]
+    fn parses_and_prints_back() {
+        let input = "#..\n.#.\n..#";
+        let grid: Grid<char> = input.parse().unwrap();
+        assert_eq!((grid.cols(), grid.rows()), (3, 3));
+        assert_eq!(grid.to_string(), input);
+
+        let tiles: Grid<Tile> = input.parse().unwrap();
+        assert_eq!(tiles[(1, 0)], Tile::Open);
+        assert_eq!(tiles[(2, 2)], Tile::Wall);
+    }
+
+    #[test]
+    fn non_square_input_keeps_its_axes() {
+        let grid: Grid<char> = "abc\ndef".parse().unwrap();
+        assert_eq!((grid.cols(), grid.rows()), (3, 2));
+        assert_eq!(grid[(2, 0)], 'c');
+        assert_eq!(grid[(0, 1)], 'd');
+    }
+
+    #[test]
+    fn blank_lines_around_the_grid_are_skipped() {
+        let grid: Grid<char> = "\n   \n#.\n.#\n\n  \n".parse().unwrap();
+        assert_eq!(grid.to_string(), "#.\n.#");
+        // Windows line endings too.
+        let grid: Grid<char> = "#.\r\n.#\r\n".parse().unwrap();
+        assert_eq!(grid.to_string(), "#.\n.#");
+    }
+
+    #[test]
+    fn spaces_inside_the_grid_are_cells() {
+        let grid: Grid<char> = "  #\n# #".parse().unwrap();
+        assert_eq!(grid[(0, 0)], ' ');
+        assert_eq!(grid[(1, 1)], ' ');
+    }
+
+    #[test]
+    fn a_blank_line_inside_is_a_ragged_row() {
+        let err = "##\n\n##".parse::<Grid<char>>().unwrap_err();
+        assert_eq!(
+            err,
+            ParseGridError::Ragged {
+                row: 1,
+                expected: 2,
+                found: 0
+            }
+        );
+    }
+
+    #[test]
+    fn ragged_rows_are_reported_before_their_cells() {
+        let err = "...\n..x.".parse::<Grid<Tile>>().unwrap_err();
+        assert_eq!(
+            err,
+            ParseGridError::Ragged {
+                row: 1,
+                expected: 3,
+                found: 4
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "row 1 has a different length, expected 3 and got 4"
+        );
+    }
+
+    #[test]
+    fn a_bad_cell_reports_its_position_and_source() {
+        let err = "\n...\n.?.".parse::<Grid<Tile>>().unwrap_err();
+        assert_eq!(
+            err,
+            ParseGridError::Cell {
+                row: 1,
+                col: 1,
+                error: ParseError::WrongChar('?')
+            }
+        );
+        assert!(err.to_string().starts_with("error parsing cell (1, 1): "));
+        assert_eq!(
+            err.source().map(ToString::to_string),
+            Some(ParseError::WrongChar('?').to_string())
+        );
+    }
+
+    #[test]
+    fn widths_count_chars_not_bytes() {
+        let grid: Grid<char> = "é█\nab".parse().unwrap();
+        assert_eq!((grid.cols(), grid.rows()), (2, 2));
+        assert_eq!(grid[(1, 0)], '█');
+    }
+
+    #[test]
+    fn empty_input_is_an_empty_grid() {
+        for input in ["", "\n\n", "   \n"] {
+            let grid: Grid<char> = input.parse().unwrap();
+            assert_eq!((grid.cols(), grid.rows()), (0, 0), "{input:?}");
+        }
+    }
 
     #[test]
     fn single_char_cells_print_back_as_the_input() {
@@ -243,7 +415,10 @@ mod tests {
             cols: 2,
             _order: PhantomData,
         };
-        assert_eq!(format!("{grid:?}"), "Grid(rows: 2, cols: 2, ColMajor)\n12\n34");
+        assert_eq!(
+            format!("{grid:?}"),
+            "Grid(rows: 2, cols: 2, ColMajor)\n12\n34"
+        );
     }
 
     #[test]
