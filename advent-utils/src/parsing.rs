@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn parses_grid() {
         let g: Grid<Cell> = read_grid_str("#.\n.#\n").unwrap();
-        assert_eq!(g.size(), (2, 2));
+        assert_eq!(g.size(), crate::math::Vector([2, 2]));
         assert_eq!(*g.get(0, 0).unwrap(), Cell::Wall);
         assert_eq!(*g.get(0, 1).unwrap(), Cell::Empty);
         assert_eq!(*g.get(1, 0).unwrap(), Cell::Empty);
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn parses_grid_of_plain_chars() {
         let g: Grid<char> = read_grid_str("ab\ncd\n").unwrap();
-        assert_eq!(*g.get(1, 0).unwrap(), 'c');
+        assert_eq!(*g.get(0, 1).unwrap(), 'c');
     }
 
     #[test]

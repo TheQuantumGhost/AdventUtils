@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 advent-utils-derive = { workspace = true }
-grid = "1.0.0"
 thiserror = "2.0.17"
 
 [lints.rust]
