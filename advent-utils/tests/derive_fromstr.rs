@@ -163,7 +163,9 @@ fn grids_as_derived_fields() {
 
 #[test]
 fn a_bad_grid_field_reports_the_cell() {
-    let err = "Room \"A\":\n\nAB\nCD\n\n#?#\n...".parse::<Room>().unwrap_err();
+    let err = "Room \"A\":\n\nAB\nCD\n\n#?#\n..."
+        .parse::<Room>()
+        .unwrap_err();
     assert_eq!(
         err,
         ParseError::FieldError("error parsing cell (1, 0): Unexpected char, got: ?".to_string())

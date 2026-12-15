@@ -229,7 +229,8 @@ where
                 });
             }
             for (col, c) in line.chars().enumerate() {
-                let cell = T::from_char(c).map_err(|error| ParseGridError::Cell { row, col, error })?;
+                let cell =
+                    T::from_char(c).map_err(|error| ParseGridError::Cell { row, col, error })?;
                 data.push(cell);
             }
         }
