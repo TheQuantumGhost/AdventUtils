@@ -28,5 +28,52 @@ pub mod parsing;
 mod errors;
 mod traits;
 
+/// Support code for the derives' generated code. Not public API: it can change
+/// in any release.
+#[doc(hidden)]
+pub mod __private {
+    use crate::ParseError;
+    use std::fmt::Display;
+
+    /// What a custom parser in `#[format("{field:path}")]` may return: an
+    /// `Option<T>` or a `Result<T, E>` with `E: Display`.
+    pub trait FieldResult {
+        /// The parsed value. As an associated type, it lets the field's type
+        /// infer a generic parser's type parameters.
+        type Ok;
+        /// The value, or a [`ParseError::FieldError`] describing the failure.
+        fn into_field(self, input: &str, parser: &str) -> Result<Self::Ok, ParseError>;
+    }
+
+    impl<T> FieldResult for Option<T> {
+        type Ok = T;
+        fn into_field(self, input: &str, parser: &str) -> Result<T, ParseError> {
+            self.ok_or_else(|| {
+                ParseError::FieldError(format!("{parser} returned None for {input:?}"))
+            })
+        }
+    }
+
+    impl<T, E: Display> FieldResult for Result<T, E> {
+        type Ok = T;
+        fn into_field(self, _input: &str, _parser: &str) -> Result<T, ParseError> {
+            self.map_err(|e| ParseError::FieldError(e.to_string()))
+        }
+    }
+
+    /// Converts what the custom parser `parser` returned for `input`.
+    ///
+    /// # Errors
+    ///
+    /// A [`ParseError::FieldError`] if the parser returned `None` or `Err`.
+    pub fn field_result<R: FieldResult>(
+        result: R,
+        input: &str,
+        parser: &str,
+    ) -> Result<R::Ok, ParseError> {
+        result.into_field(input, parser)
+    }
+}
+
 // `ndarray` is a broken, unfinished vendor copy left on disk for later —
 // intentionally not wired up as a module yet.

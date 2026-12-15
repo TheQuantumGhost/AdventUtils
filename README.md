@@ -5,7 +5,7 @@ Helpers for solving [Advent of Code](https://adventofcode.com) puzzles in Rust.
 | Module | What's in it |
 |---|---|
 | `parsing` | `read_*` functions that collect input into a `Vec` or `Grid`, and lazy `parse_lines` / `parse_sep` / `parse_blocks` iterators |
-| derives | `#[derive(FromStr)]` from a `#[format("...")]` template, on structs and enums; `#[derive(FromChar)]` for grid cells |
+| derives | `#[derive(FromStr)]` from a `#[format("...")]` template, on structs and enums, with `{}`, `{name}`, `{0}` and custom parsers such as `{map:read_grid_str}`; `#[derive(FromChar)]` for grid cells |
 | `math` | `Num` traits, `Vector<T, N>` / `Vec2<T>` (with neighbours and the 8 orientations), exact `Ratio`, `gcd`, `lcm`, digit helpers |
 | `graph` | `Graph` (directed or undirected, optionally weighted), BFS / DFS / Dijkstra over successor functions, `UnionFind`, `WeightedUnionFind`, `Interner` |
 | `iter_ext` | `IterExt::counts`, a frequency map |

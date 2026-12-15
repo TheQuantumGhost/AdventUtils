@@ -2,7 +2,7 @@ use super::SResult;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, format_ident, quote};
-use syn::{Attribute, Data, DeriveInput, Fields, LitStr};
+use syn::{Attribute, Data, DeriveInput, Fields, LitStr, ext::IdentExt};
 
 /// A piece of a `#[format("...")]` template.
 #[derive(Debug, PartialEq)]
@@ -98,44 +98,26 @@ pub(crate) fn derive_proc_macro_impl(input: &DeriveInput) -> SResult<TokenStream
 /// evaluates to a `Result<Self, ParseError>`, returning early on errors.
 fn parse_body(template: &LitStr, fields: &Fields, path: TokenStream2) -> SResult<TokenStream2> {
     let segments = tokenize(template)?;
-    reject_unsupported_placeholders(&segments, template)?;
-
-    let placeholder_count = segments
-        .iter()
-        .filter(|s| matches!(s, Segment::Placeholder { .. }))
-        .count();
-    let field_count = fields.len();
-    if placeholder_count != field_count {
-        return Err(syn::Error::new_spanned(
-            template,
-            format!(
-                "expected {field_count} placeholder(s) for {field_count} field(s), but the template has {placeholder_count}"
-            ),
-        ));
-    }
     reject_adjacent_fields(&segments, template)?;
+    let resolved = resolve_fields(&segments, fields, template)?;
 
-    // (variable ident, field type) per placeholder, in declaration/template order
-    let vars: Vec<(syn::Ident, &syn::Type)> = match fields {
-        Fields::Named(f) => f
-            .named
-            .iter()
-            .map(|field| (field.ident.clone().unwrap(), &field.ty))
-            .collect(),
-        Fields::Unnamed(f) => f
-            .unnamed
-            .iter()
-            .enumerate()
-            .map(|(i, field)| (format_ident!("field_{i}"), &field.ty))
-            .collect(),
-        Fields::Unit => Vec::new(),
-    };
+    // Each field is bound to `__field_{i}`, never to its own name, so that a
+    // field called `rest` (or anything else) can't shadow the generated code's
+    // own variables. Declaration order, which `construct` needs.
+    let vars: Vec<(syn::Ident, &syn::Type)> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, field)| (format_ident!("__field_{i}"), &field.ty))
+        .collect();
 
-    let statements = codegen_statements(&segments, &vars);
+    let statements = codegen_statements(&segments, &resolved, &vars);
 
     let idents = vars.iter().map(|(ident, _)| ident);
     let construct = match fields {
-        Fields::Named(_) => quote! { #path { #(#idents),* } },
+        Fields::Named(f) => {
+            let names = f.named.iter().map(|field| &field.ident);
+            quote! { #path { #(#names: #idents),* } }
+        }
         Fields::Unnamed(_) => quote! { #path ( #(#idents),* ) },
         Fields::Unit => path,
     };
@@ -259,30 +241,6 @@ fn parse_placeholder(inside: &str, template: &LitStr) -> SResult<Segment> {
     Ok(Segment::Placeholder { field, parser })
 }
 
-/// Rejects the placeholders that the template can express but the derive
-/// can't generate code for yet: anything but a bare `{}`.
-fn reject_unsupported_placeholders(segments: &[Segment], template: &LitStr) -> SResult {
-    for segment in segments {
-        let Segment::Placeholder { field, parser } = segment else {
-            continue;
-        };
-        let what = match (field, parser) {
-            (FieldRef::Next, None) => continue,
-            (FieldRef::Name(name), _) => format!("named placeholders such as `{{{name}}}`"),
-            (FieldRef::Index(index), _) => format!("indexed placeholders such as `{{{index}}}`"),
-            (FieldRef::Next, Some(path)) => format!(
-                "custom parsers such as `{{:{}}}`",
-                path.to_token_stream().to_string().replace(' ', "")
-            ),
-        };
-        return Err(syn::Error::new_spanned(
-            template,
-            format!("{what} are not supported yet in #[format(...)]"),
-        ));
-    }
-    Ok(())
-}
-
 fn reject_adjacent_fields(segments: &[Segment], template: &LitStr) -> SResult {
     if segments.windows(2).any(|w| {
         matches!(
@@ -298,9 +256,118 @@ fn reject_adjacent_fields(segments: &[Segment], template: &LitStr) -> SResult {
     Ok(())
 }
 
-fn codegen_statements(segments: &[Segment], vars: &[(syn::Ident, &syn::Type)]) -> TokenStream2 {
+/// For each placeholder, in template order, the index of the field it fills
+/// (its position in `fields`, in declaration order). Checks that every field
+/// is filled exactly once.
+fn resolve_fields(segments: &[Segment], fields: &Fields, template: &LitStr) -> SResult<Vec<usize>> {
+    let error = |message: String| syn::Error::new_spanned(template, message);
+    let count = fields.len();
+    // Unraw'd, so that `{r#foo}` matches a field `foo`, and `{foo}` a field
+    // `r#foo`.
+    let names: Vec<Option<String>> = fields
+        .iter()
+        .map(|field| field.ident.as_ref().map(|i| i.unraw().to_string()))
+        .collect();
+    let label = |i: usize| match &names[i] {
+        Some(name) => format!("`{name}`"),
+        None => i.to_string(),
+    };
+    let only = || match count {
+        0 => "there are no fields to fill".to_string(),
+        1 => "there is only 1 field".to_string(),
+        n => format!("there are only {n} fields"),
+    };
+
+    let mut next = 0;
+    let mut used = vec![false; count];
+    let mut resolved = Vec::new();
+
+    for segment in segments {
+        let Segment::Placeholder { field, .. } = segment else {
+            continue;
+        };
+        let i = match field {
+            FieldRef::Next => {
+                let i = next;
+                next += 1;
+                if i >= count {
+                    return Err(error(format!(
+                        "more `{{}}` placeholders than fields: {}",
+                        only()
+                    )));
+                }
+                i
+            }
+            FieldRef::Name(name) => {
+                let wanted = name.trim_start_matches("r#");
+                match fields {
+                    Fields::Named(_) => names
+                        .iter()
+                        .position(|n| n.as_deref() == Some(wanted))
+                        .ok_or_else(|| error(format!("`{{{name}}}`: no field named `{wanted}`")))?,
+                    Fields::Unnamed(_) => {
+                        return Err(error(format!(
+                            "`{{{name}}}`: tuple fields have no names; use `{{0}}`-style indices"
+                        )));
+                    }
+                    Fields::Unit => return Err(error(format!("`{{{name}}}`: {}", only()))),
+                }
+            }
+            &FieldRef::Index(n) => match fields {
+                Fields::Unnamed(_) if n < count => n,
+                Fields::Unnamed(_) | Fields::Unit => {
+                    return Err(error(format!("`{{{n}}}`: {}", only())));
+                }
+                Fields::Named(_) => {
+                    let hint = match names.get(n) {
+                        Some(Some(name)) => format!("`{{{name}}}`"),
+                        _ => "its name".to_string(),
+                    };
+                    return Err(error(format!(
+                        "`{{{n}}}`: fields are named here; refer to the field by {hint}"
+                    )));
+                }
+            },
+        };
+        if std::mem::replace(&mut used[i], true) {
+            return Err(error(format!("field {} has two placeholders", label(i))));
+        }
+        resolved.push(i);
+    }
+
+    if let Some((i, field)) = fields.iter().enumerate().find(|&(i, _)| !used[i]) {
+        return Err(syn::Error::new_spanned(
+            field,
+            format!("field {} has no placeholder in #[format(...)]", label(i)),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// `tokens` as source text without the spaces `ToTokens` puts between every
+/// token: `read_grid_str :: < Cell >` becomes `read_grid_str::<Cell>`. Keeps a
+/// space only between two words, as in `<T as Trait>::f`.
+fn compact(tokens: &impl ToTokens) -> String {
+    let spaced = tokens.to_token_stream().to_string();
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut out = String::new();
+    let mut chars = spaced.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ' ' && !(word(out.chars().last()) && word(chars.peek().copied())) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn codegen_statements(
+    segments: &[Segment],
+    resolved: &[usize],
+    vars: &[(syn::Ident, &syn::Type)],
+) -> TokenStream2 {
     let mut out = TokenStream2::new();
-    let mut var_idx = 0;
+    let mut resolved = resolved.iter();
 
     for (i, seg) in segments.iter().enumerate() {
         match seg {
@@ -312,10 +379,11 @@ fn codegen_statements(segments: &[Segment], vars: &[(syn::Ident, &syn::Type)]) -
                     })?;
                 });
             }
-            // `reject_unsupported_placeholders` has left only bare `{}`s.
-            Segment::Placeholder { .. } => {
-                let (ident, ty) = &vars[var_idx];
-                var_idx += 1;
+            Segment::Placeholder { parser, .. } => {
+                let field = *resolved
+                    .next()
+                    .expect("resolve_fields gives one field per placeholder");
+                let (ident, ty) = &vars[field];
                 let next_literal = match segments.get(i + 1) {
                     Some(Segment::Literal(l)) => Some(l.clone()),
                     _ => None,
@@ -344,12 +412,24 @@ fn codegen_statements(segments: &[Segment], vars: &[(syn::Ident, &syn::Type)]) -
                         }
                     },
                 };
+                let parse = match parser {
+                    None => quote! {
+                        field_str.parse::<#ty>().map_err(|e| {
+                            advent_utils::ParseError::FieldError(::std::string::ToString::to_string(&e))
+                        })?
+                    },
+                    Some(path) => {
+                        let name = compact(path);
+                        quote! {
+                            advent_utils::__private::field_result(#path(field_str), field_str, #name)?
+                        }
+                    }
+                };
                 out.extend(quote! {
                     let #ident: #ty = {
                         let field_str = #split;
-                        field_str.trim().parse::<#ty>().map_err(|e| {
-                            advent_utils::ParseError::FieldError(::std::string::ToString::to_string(&e))
-                        })?
+                        let field_str = field_str.trim();
+                        #parse
                     };
                 });
             }
@@ -471,30 +551,78 @@ mod tests {
         assert!(error("{a::b}").contains("expected a path to a parsing function"));
     }
 
-    #[test]
-    fn only_bare_placeholders_are_supported_so_far() {
-        let reject = |template: &str| {
-            let template = LitStr::new(template, Span::call_site());
-            reject_unsupported_placeholders(&tokenize(&template).unwrap(), &template)
+    /// Resolves `template` against the fields of `item`.
+    fn resolve(item: DeriveInput, template: &str) -> SResult<Vec<usize>> {
+        let Data::Struct(data) = item.data else {
+            panic!("expected a struct");
         };
-        assert!(reject("{} and {}").is_ok());
-        assert!(
-            reject("{x}")
-                .unwrap_err()
-                .to_string()
-                .contains("named placeholders")
-        );
-        assert!(
-            reject("{0}")
-                .unwrap_err()
-                .to_string()
-                .contains("indexed placeholders")
-        );
-        assert!(
-            reject("{:a::b}")
-                .unwrap_err()
-                .to_string()
-                .contains("custom parsers such as `{:a::b}`")
-        );
+        let template = LitStr::new(template, Span::call_site());
+        resolve_fields(&tokenize(&template).unwrap(), &data.fields, &template)
+    }
+
+    fn resolve_error(item: DeriveInput, template: &str) -> String {
+        resolve(item, template).unwrap_err().to_string()
+    }
+
+    fn named() -> DeriveInput {
+        syn::parse_quote! { struct S { a: u8, b: u8 } }
+    }
+
+    fn tuple() -> DeriveInput {
+        syn::parse_quote! { struct S(u8, u8); }
+    }
+
+    fn unit() -> DeriveInput {
+        syn::parse_quote! { struct S; }
+    }
+
+    #[test]
+    fn placeholders_resolve_to_fields() {
+        assert_eq!(resolve(named(), "{} {}").unwrap(), [0, 1]);
+        assert_eq!(resolve(named(), "{b} {a}").unwrap(), [1, 0]);
+        assert_eq!(resolve(tuple(), "{1} {0}").unwrap(), [1, 0]);
+        assert_eq!(resolve(tuple(), "{} {1:p}").unwrap(), [0, 1]);
+        // As in `format!`, only bare `{}`s advance the counter.
+        assert_eq!(resolve(named(), "{b} {}").unwrap(), [1, 0]);
+        assert_eq!(resolve(unit(), "").unwrap(), []);
+        assert_eq!(resolve(unit(), "unit").unwrap(), []);
+    }
+
+    #[test]
+    fn raw_identifiers_match_either_way() {
+        let item: DeriveInput = syn::parse_quote! { struct S { r#type: u8, foo: u8 } };
+        assert_eq!(resolve(item.clone(), "{r#type} {foo}").unwrap(), [0, 1]);
+        assert_eq!(resolve(item, "{r#foo} {r#type}").unwrap(), [1, 0]);
+    }
+
+    #[test]
+    fn placeholders_that_fill_no_field() {
+        assert!(resolve_error(tuple(), "{x} {}").contains("tuple fields have no names"));
+        assert!(resolve_error(unit(), "{x}").contains("there are no fields to fill"));
+        assert!(resolve_error(named(), "{c} {a}").contains("no field named `c`"));
+        assert!(resolve_error(named(), "{0} {1}").contains("refer to the field by `{a}`"));
+        assert!(resolve_error(named(), "{5} {1}").contains("refer to the field by its name"));
+        assert!(resolve_error(tuple(), "{3} {0}").contains("`{3}`: there are only 2 fields"));
+        assert!(resolve_error(unit(), "{0}").contains("there are no fields to fill"));
+        assert!(resolve_error(tuple(), "{} {} {}").contains("more `{}` placeholders than fields"));
+        assert!(resolve_error(unit(), "{}").contains("more `{}` placeholders than fields"));
+    }
+
+    #[test]
+    fn fields_filled_twice_or_never() {
+        assert!(resolve_error(named(), "{a} {a}").contains("field `a` has two placeholders"));
+        assert!(resolve_error(tuple(), "{} {0}").contains("field 0 has two placeholders"));
+        assert!(resolve_error(named(), "{b}").contains("field `a` has no placeholder"));
+        assert!(resolve_error(tuple(), "{1}").contains("field 0 has no placeholder"));
+        assert!(resolve_error(named(), "").contains("field `a` has no placeholder"));
+    }
+
+    #[test]
+    fn parser_paths_print_compactly() {
+        let path = |s: &str| compact(&syn::parse_str::<syn::ExprPath>(s).unwrap());
+        assert_eq!(path("read_grid_str::<Cell>"), "read_grid_str::<Cell>");
+        assert_eq!(path("a :: b"), "a::b");
+        assert_eq!(path("<T as Trait>::f"), "<T as Trait>::f");
+        assert_eq!(path("f::<Vec<u8>, 3>"), "f::<Vec<u8>,3>");
     }
 }

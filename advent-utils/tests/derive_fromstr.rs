@@ -171,3 +171,164 @@ fn a_bad_grid_field_reports_the_cell() {
         ParseError::FieldError("error parsing cell (1, 0): Unexpected char, got: ?".to_string())
     );
 }
+
+/// A field called `rest`, the name of the generated code's input cursor.
+#[derive(Debug, PartialEq, FromStr)]
+#[format("{}/{}")]
+struct Shadowing {
+    rest: u32,
+    s: String,
+}
+
+#[test]
+fn fields_can_share_names_with_generated_variables() {
+    assert_eq!(
+        "1/two".parse(),
+        Ok(Shadowing {
+            rest: 1,
+            s: "two".to_string()
+        })
+    );
+}
+
+/// A move written destination first, while the struct lists `from` first.
+#[derive(Debug, PartialEq, FromStr)]
+#[format("{to} <- {from}")]
+struct Move {
+    from: Vec2<isize>,
+    to: Vec2<isize>,
+}
+
+#[test]
+fn named_placeholders_out_of_order() {
+    assert_eq!(
+        "3,4 <- 1,2".parse(),
+        Ok(Move {
+            from: Vec2::from((1, 2)),
+            to: Vec2::from((3, 4)),
+        })
+    );
+}
+
+/// Bare `{}`s count only themselves, as in `format!`: here `{}` is the first,
+/// so it fills the first field, `name`.
+#[derive(Debug, PartialEq, FromStr)]
+#[format("#{id}: {}")]
+struct Tagged {
+    name: String,
+    id: u32,
+}
+
+#[test]
+fn bare_and_named_placeholders_mixed() {
+    assert_eq!(
+        "#7: seven".parse(),
+        Ok(Tagged {
+            name: "seven".to_string(),
+            id: 7,
+        })
+    );
+}
+
+#[derive(Debug, PartialEq, FromStr)]
+#[format("{1} then {0}")]
+struct Swapped(u8, char);
+
+#[test]
+fn indexed_placeholders_on_a_tuple_struct() {
+    assert_eq!("x then 5".parse(), Ok(Swapped(5, 'x')));
+}
+
+fn hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(s, 16).ok()
+}
+
+fn signed_hex(s: &str) -> Result<i64, std::num::ParseIntError> {
+    match s.strip_prefix('-') {
+        Some(digits) => i64::from_str_radix(digits, 16).map(|n| -n),
+        None => i64::from_str_radix(s, 16),
+    }
+}
+
+/// Custom parsers, one returning `Option` and one `Result`, mixed with a
+/// field parsed with `FromStr`.
+#[derive(Debug, PartialEq, FromStr)]
+#[format("{colour:hex} at {:signed_hex}, {count}")]
+struct Paint {
+    offset: i64,
+    colour: u32,
+    count: usize,
+}
+
+#[test]
+fn custom_parsers_returning_option_and_result() {
+    assert_eq!(
+        " ff8000 at -1a, 3 ".parse(),
+        Ok(Paint {
+            colour: 0xff8000,
+            offset: -0x1a,
+            count: 3,
+        })
+    );
+}
+
+#[test]
+fn custom_parsers_report_why_they_failed() {
+    // `Option`: the parser's name and the input, trimmed.
+    assert_eq!(
+        "zz at 1, 3".parse::<Paint>(),
+        Err(ParseError::FieldError(
+            "hex returned None for \"zz\"".to_string()
+        ))
+    );
+    // `Result`: the error's own message, as for a `FromStr` field.
+    assert_eq!(
+        "ff at 1g, 3".parse::<Paint>(),
+        Err(ParseError::FieldError(
+            "1g".parse::<i64>().unwrap_err().to_string()
+        ))
+    );
+}
+
+/// A generic parser with no turbofish: the field's type decides `T`.
+#[derive(Debug, FromStr)]
+#[format("{name}:\n{map:advent_utils::parsing::read_grid_str}")]
+struct Map {
+    name: String,
+    map: Grid<Cell>,
+}
+
+#[test]
+fn generic_custom_parsers_infer_from_the_field() {
+    let map: Map = "cave:\n#.\n.#".parse().unwrap();
+    assert_eq!(map.name, "cave");
+    assert_eq!(map.map[(1, 0)], Cell::Empty);
+    assert_eq!(map.map[(1, 1)], Cell::Wall);
+}
+
+/// Custom parsers and indices in enum variants, including a path through
+/// `Self`.
+#[derive(Debug, PartialEq, FromStr)]
+enum Instruction {
+    #[format("set {1} = {0:hex}")]
+    Set(u32, char),
+    #[format("jump {:Self::offset}")]
+    Jump(isize),
+}
+
+impl Instruction {
+    fn offset(s: &str) -> Option<isize> {
+        s.strip_prefix('+').unwrap_or(s).parse().ok()
+    }
+}
+
+#[test]
+fn custom_parsers_in_enum_variants() {
+    assert_eq!("set a = ff".parse(), Ok(Instruction::Set(255, 'a')));
+    assert_eq!("jump +3".parse(), Ok(Instruction::Jump(3)));
+    assert_eq!("jump -3".parse(), Ok(Instruction::Jump(-3)));
+    assert!(matches!(
+        "jump x".parse::<Instruction>(),
+        Err(ParseError::NoMatchingVariant(_))
+    ));
+}
