@@ -30,12 +30,6 @@ impl<T: Num> Vector<T, 3> {
     }
 }
 
-// TODO(grid): once advent-utils has its own grid type, let it be indexed by vector:
-// `grid.get(pos: Vec2<usize>)`, plus `grid.get_offset(pos, delta: Vec2<isize>)` that
-// returns `None` when the result falls outside the grid (replaces `get_cell` in
-// advent2026 day 3). Pick the axis convention there and document it: `grid::Grid`
-// indexes `(row, col)`, so `x` = col and `y` = row, which makes y point down and
-// flips the on-screen direction of `rot90_cw`, `rot90_ccw` and `Orientation`.
 impl<T: Num> Vector<T, 2> {
     /// The first component.
     #[inline]

@@ -159,6 +159,55 @@ impl<T, O: Order> Grid<T, O> {
         self.data.get_mut(index)
     }
 
+    /// The cell at `pos`, or `None` outside the grid. Like
+    /// [`get`](Grid::get), but with a position, as
+    /// [`indexed_iter`](Grid::indexed_iter) yields them.
+    pub fn get_at(&self, pos: Vec2<usize>) -> Option<&T> {
+        let index = self.raw_index(*pos.y(), *pos.x())?;
+        self.data.get(index)
+    }
+    /// A mutable reference to the cell at `pos`, or `None` outside the grid.
+    /// See [`get_at`](Grid::get_at).
+    pub fn get_at_mut(&mut self, pos: Vec2<usize>) -> Option<&mut T> {
+        let index = self.raw_index(*pos.y(), *pos.x())?;
+        self.data.get_mut(index)
+    }
+
+    /// The position `delta` away from `pos`, or `None` if it falls outside
+    /// the grid, on any side.
+    ///
+    /// Moves on a grid without casting between `usize` and `isize`: pair it
+    /// with [`Vec2::directions4`] or [`Vec2::directions8`] to visit neighbours.
+    /// Only the result is checked, so `pos` itself may lie outside the grid.
+    ///
+    /// ```
+    /// # use advent_utils::{Grid, math::{Vec2, Vector}};
+    /// let grid = Grid::init(2, 3, '.');
+    /// let corner = Vector([0, 0]);
+    /// let inside: Vec<_> = Vec2::directions4()
+    ///     .into_iter()
+    ///     .filter_map(|d| grid.offset(corner, d))
+    ///     .collect();
+    /// assert_eq!(inside.len(), 2); // right and down; left and up fall off
+    /// ```
+    pub fn offset(&self, pos: Vec2<usize>, delta: Vec2<isize>) -> Option<Vec2<usize>> {
+        let new_x = pos.x().checked_add_signed(*delta.x())?;
+        let new_y = pos.y().checked_add_signed(*delta.y())?;
+        (new_x < self.cols && new_y < self.rows).then_some(Vector([new_x, new_y]))
+    }
+    /// The cell `delta` away from `pos`, or `None` if that falls outside the
+    /// grid. See [`offset`](Grid::offset).
+    pub fn get_offset(&self, pos: Vec2<usize>, delta: Vec2<isize>) -> Option<&T> {
+        let pos = self.offset(pos, delta)?;
+        self.get_at(pos)
+    }
+    /// A mutable reference to the cell `delta` away from `pos`, or `None` if
+    /// that falls outside the grid. See [`offset`](Grid::offset).
+    pub fn get_offset_mut(&mut self, pos: Vec2<usize>, delta: Vec2<isize>) -> Option<&mut T> {
+        let pos = self.offset(pos, delta)?;
+        self.get_at_mut(pos)
+    }
+
     /// The cells, in storage [`Order`].
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.data.iter()
@@ -516,5 +565,50 @@ mod tests {
         // 2 rows × 0 cols: no cells, but a shape that rotation must swap.
         let flat = Grid::init(2, 0, 0u8).flip_x().flip_y().rotate_90cw();
         assert_eq!((flat.rows(), flat.cols()), (0, 2));
+    }
+
+    #[test]
+    fn get_at_matches_indexing_in_both_orders() {
+        let by_rows = abc_def();
+        let by_cols = abc_def().into_order::<ColMajor>();
+        for (pos, cell) in by_rows.indexed_iter() {
+            assert_eq!(by_rows.get_at(pos), Some(cell));
+            assert_eq!(by_cols.get_at(pos), Some(cell));
+        }
+        assert_eq!(by_rows.get_at(Vector([3, 0])), None);
+        assert_eq!(by_cols.get_at(Vector([0, 2])), None);
+    }
+
+    #[test]
+    fn offset_stops_at_every_edge() {
+        let grid = abc_def(); // 3 cols × 2 rows
+        let at = |x, y| Vector([x, y]);
+        let by = |dx, dy| Vector([dx, dy]);
+
+        assert_eq!(grid.offset(at(0, 0), by(-1, 0)), None); // left
+        assert_eq!(grid.offset(at(0, 0), by(0, -1)), None); // top
+        assert_eq!(grid.offset(at(2, 1), by(1, 0)), None); // right
+        assert_eq!(grid.offset(at(2, 1), by(0, 1)), None); // bottom
+        assert_eq!(grid.offset(at(1, 0), by(1, 1)), Some(at(2, 1)));
+        assert_eq!(grid.offset(at(2, 1), by(-2, -1)), Some(at(0, 0)));
+        assert_eq!(grid.offset(at(0, 0), by(isize::MIN, 0)), None);
+        assert_eq!(grid.offset(at(usize::MAX, 0), by(1, 0)), None);
+    }
+
+    #[test]
+    fn get_offset_reads_and_writes_neighbours() {
+        let mut grid = abc_def();
+        let e = Vector([1, 1]);
+        let around: String = Vec2::directions8()
+            .into_iter()
+            .filter_map(|d| grid.get_offset(e, d))
+            .collect();
+        // From `e` on the bottom row, only the 5 neighbours above and beside it.
+        assert_eq!(around.len(), 5);
+        assert_eq!(grid.get_offset(e, Vector([0, -1])), Some(&'b'));
+
+        *grid.get_offset_mut(e, Vector([1, 0])).unwrap() = 'F';
+        assert_eq!(grid.to_string(), "abc\ndeF");
+        assert_eq!(grid.get_offset_mut(e, Vector([0, 1])), None);
     }
 }
