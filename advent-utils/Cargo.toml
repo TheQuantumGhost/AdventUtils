@@ -14,3 +14,4 @@ missing_docs = "warn"
 [lints.clippy]
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
+missing_const_for_fn = "warn"

@@ -88,7 +88,7 @@ impl<T, O: Order> Grid<T, O> {
     /// Both axes are checked before computing anything, so a huge `row` can't
     /// overflow `row * cols`, and a `col` past the end can't wrap into the
     /// next row.
-    fn raw_index(&self, row: usize, col: usize) -> Option<usize> {
+    const fn raw_index(&self, row: usize, col: usize) -> Option<usize> {
         if row >= self.rows || col >= self.cols {
             return None;
         }
@@ -96,7 +96,7 @@ impl<T, O: Order> Grid<T, O> {
     }
     /// Where `(row, col)` is stored in a `rows` × `cols` grid of order `O`,
     /// without bounds checks. The inverse of [`position`](Self::position).
-    fn storage_index(row: usize, col: usize, rows: usize, cols: usize) -> usize {
+    const fn storage_index(row: usize, col: usize, rows: usize, cols: usize) -> usize {
         if O::ROW_MAJOR {
             row * cols + col
         } else {
@@ -106,13 +106,13 @@ impl<T, O: Order> Grid<T, O> {
     /// The position (`x` = col, `y` = row) of the cell stored at `index` in a
     /// `rows` × `cols` grid of order `O`. The inverse of
     /// [`storage_index`](Self::storage_index).
-    fn position(index: usize, rows: usize, cols: usize) -> Vec2<usize> {
-        if O::ROW_MAJOR {
+    const fn position(index: usize, rows: usize, cols: usize) -> Vec2<usize> {
+        let (x, y) = if O::ROW_MAJOR {
             (index % cols, index / cols)
         } else {
             (index / rows, index % rows)
-        }
-        .into()
+        };
+        Vector([x, y])
     }
 
     /// The index into `data` of `(row, col)`, for the `Index` impls.
@@ -130,11 +130,11 @@ impl<T, O: Order> Grid<T, O> {
 
 impl<T, O: Order> Grid<T, O> {
     /// The number of rows, the height.
-    pub fn rows(&self) -> usize {
+    pub const fn rows(&self) -> usize {
         self.rows
     }
     /// The number of columns, the width.
-    pub fn cols(&self) -> usize {
+    pub const fn cols(&self) -> usize {
         self.cols
     }
     /// The width and height, as `Vector([cols, rows])`, like a position.
@@ -258,12 +258,12 @@ impl<T, O: Order> Grid<T, O> {
 
     /// The cells of row `y`, left to right. Works in either [`Order`]; on a
     /// [`RowMajor`] grid, [`row`](Grid::row) gives the same cells as a slice.
-    pub fn iter_row(&self, y: usize) -> IterRow<'_, T, O> {
+    pub const fn iter_row(&self, y: usize) -> IterRow<'_, T, O> {
         IterRow::new(self, y)
     }
     /// The cells of column `x`, top to bottom. Works in either [`Order`]; on a
     /// [`ColMajor`] grid, [`col`](Grid::col) gives the same cells as a slice.
-    pub fn iter_col(&self, x: usize) -> IterCol<'_, T, O> {
+    pub const fn iter_col(&self, x: usize) -> IterCol<'_, T, O> {
         IterCol::new(self, x)
     }
 

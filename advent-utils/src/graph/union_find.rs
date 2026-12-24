@@ -7,8 +7,8 @@ use crate::math::Zero;
 /// Groups the items `0..len` into disjoint sets that can be merged, and tells
 /// which set an item is in.
 ///
-/// Uses path compression and union by size, so every operation takes amortised
-/// near-constant time.
+/// Uses path halving, a form of path compression, and union by size, so every
+/// operation takes amortised near-constant time.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct UnionFind {
     parent: Box<[usize]>,
@@ -33,21 +33,16 @@ impl UnionFind {
     /// # Panics
     ///
     /// If `x` is not below the `len` given to [`new`](Self::new).
-    pub fn find(&mut self, x: usize) -> usize {
-        let mut path = Vec::new();
-        let mut root = x;
-
-        while self.parent[root] != root {
-            path.push(root);
-            root = self.parent[root];
+    #[inline]
+    pub fn find(&mut self, mut x: usize) -> usize {
+        // Path halving: point each node on the way up at its grandparent. Each
+        // call only shortens the path, unlike full compression, but it
+        // allocates nothing and has the same amortised cost.
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
         }
-
-        // Path compression
-        for node in path {
-            self.parent[node] = root;
-        }
-
-        root
+        x
     }
 
     /// Merges the sets of `a` and `b`. Returns `false` if they were already the
@@ -56,6 +51,7 @@ impl UnionFind {
     /// # Panics
     ///
     /// If `a` or `b` is not below the `len` given to [`new`](Self::new).
+    #[inline]
     pub fn union(&mut self, a: usize, b: usize) -> bool {
         let (mut ra, mut rb) = (self.find(a), self.find(b));
 
@@ -79,6 +75,7 @@ impl UnionFind {
     /// # Panics
     ///
     /// If `a` or `b` is not below the `len` given to [`new`](Self::new).
+    #[inline]
     pub fn same(&mut self, a: usize, b: usize) -> bool {
         self.find(a) == self.find(b)
     }
@@ -88,13 +85,14 @@ impl UnionFind {
     /// # Panics
     ///
     /// If `x` is not below the `len` given to [`new`](Self::new).
+    #[inline]
     pub fn set_size(&mut self, x: usize) -> usize {
         let root = self.find(x);
         self.size[root]
     }
 
     /// The number of sets.
-    pub fn set_count(&self) -> usize {
+    pub const fn set_count(&self) -> usize {
         self.sets
     }
 }
@@ -144,6 +142,7 @@ impl<D: Zero + Add<Output = D> + Sub<Output = D> + Clone + PartialEq> WeightedUn
     /// # Panics
     ///
     /// If `x` is not below the `len` given to [`new`](Self::new).
+    #[inline]
     pub fn find(&mut self, x: usize) -> (usize, D) {
         let mut path = Vec::new();
         let mut root = x;
@@ -185,6 +184,7 @@ impl<D: Zero + Add<Output = D> + Sub<Output = D> + Clone + PartialEq> WeightedUn
     /// # Panics
     ///
     /// If `a` or `b` is not below the `len` given to [`new`](Self::new).
+    #[inline]
     pub fn union(&mut self, a: usize, b: usize, d: D) -> Result<bool, Inconsistent<D>> {
         let (ra, oa) = self.find(a);
         let (rb, ob) = self.find(b);
@@ -235,6 +235,7 @@ impl<D: Zero + Add<Output = D> + Sub<Output = D> + Clone + PartialEq> WeightedUn
     /// # Panics
     ///
     /// If `a` or `b` is not below the `len` given to [`new`](Self::new).
+    #[inline]
     pub fn same(&mut self, a: usize, b: usize) -> bool {
         self.find(a).0 == self.find(b).0
     }
@@ -244,13 +245,14 @@ impl<D: Zero + Add<Output = D> + Sub<Output = D> + Clone + PartialEq> WeightedUn
     /// # Panics
     ///
     /// If `x` is not below the `len` given to [`new`](Self::new).
+    #[inline]
     pub fn set_size(&mut self, x: usize) -> usize {
         let (root, _) = self.find(x);
         self.size[root]
     }
 
     /// The number of sets.
-    pub fn set_count(&self) -> usize {
+    pub const fn set_count(&self) -> usize {
         self.sets
     }
 }
@@ -285,13 +287,33 @@ mod tests {
     }
 
     #[test]
-    fn find_compresses_paths() {
+    fn find_halves_paths() {
         let mut uf = UnionFind::new(4);
         // Build the chain 3 -> 2 -> 1 -> 0 by hand.
         uf.parent = Box::new([0, 0, 1, 2]);
 
+        // 3 is pointed at its grandparent 1, then 1 at 0: 3 -> 1 -> 0.
         assert_eq!(uf.find(3), 0);
-        assert_eq!(&*uf.parent, &[0, 0, 0, 0]);
+        assert_eq!(&*uf.parent, &[0, 0, 1, 1]);
+        // The next call shortens it again: 3 -> 0.
+        assert_eq!(uf.find(3), 0);
+        assert_eq!(&*uf.parent, &[0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn long_chain() {
+        let n = 10_000;
+        let mut uf = UnionFind::new(n);
+        for i in 0..n - 1 {
+            assert!(uf.union(i, i + 1));
+        }
+
+        assert!(uf.same(0, n - 1));
+        assert_eq!(uf.set_size(0), n);
+        assert_eq!(uf.set_count(), 1);
+        let root = uf.find(0);
+        assert_eq!(uf.find(0), root);
+        assert!((0..n).all(|i| uf.find(i) == root));
     }
 
     #[test]

@@ -8,7 +8,7 @@ pub struct IterRow<'a, T, O: Order> {
 }
 
 impl<'a, T, O: Order> IterRow<'a, T, O> {
-    pub(super) fn new(grid: &'a Grid<T, O>, row: usize) -> Self {
+    pub(super) const fn new(grid: &'a Grid<T, O>, row: usize) -> Self {
         Self {
             grid,
             row,
@@ -35,7 +35,7 @@ pub struct IterCol<'a, T, O: Order> {
 }
 
 impl<'a, T, O: Order> IterCol<'a, T, O> {
-    pub(super) fn new(grid: &'a Grid<T, O>, col: usize) -> Self {
+    pub(super) const fn new(grid: &'a Grid<T, O>, col: usize) -> Self {
         Self {
             grid,
             col,

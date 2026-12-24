@@ -1,6 +1,6 @@
 use std::{fmt, iter, mem, ops, str::FromStr};
 
-use super::traits::{Num, Signed, Zero};
+use super::traits::{ConstZero, Num, Signed, Zero};
 
 /// A vector with `N` numeric components, such as a position or an offset.
 ///
@@ -215,6 +215,15 @@ impl<T: Num> Vector<T, 2> {
     {
         Self::directions8().map(|d| self.clone() + d)
     }
+}
+
+impl<T: Num + ConstZero, const N: usize> Vector<T, N> {
+    /// The zero vector, as a constant: `const ORIGIN: Vec3<i64> = Vec3::ZERO;`.
+    ///
+    /// The same value as [`Zero::zero`], for components whose zero is a
+    /// [`ConstZero`]. `[T::ZERO; N]` needs no `T: Copy`, because a constant
+    /// can be repeated.
+    pub const ZERO: Self = Vector([T::ZERO; N]);
 }
 
 impl<T: Num, const N: usize> Vector<T, N> {
@@ -824,6 +833,18 @@ mod tests {
         .sum();
         // (0,0); (1,0), (0,1); (2,0), (1,1), (0,2)
         assert_eq!(close, 6);
+    }
+
+    // `const` items, so that `Vector::ZERO` and `Orientation::new` stop
+    // compiling here if they ever stop being usable in constants.
+    const ORIGIN: Vec3<i64> = Vec3::ZERO;
+    const QUARTER_TURN: Orientation = Orientation::new(false, 1);
+
+    #[test]
+    fn const_items() {
+        assert_eq!(ORIGIN, Vec3::zero());
+        assert_eq!(Vec2::<u8>::ZERO, Vector([0, 0]));
+        assert_eq!(QUARTER_TURN.apply(Vector([1, 0])), Vector([0, 1]));
     }
 
     #[test]

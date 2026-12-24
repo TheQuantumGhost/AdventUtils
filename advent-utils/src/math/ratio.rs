@@ -28,6 +28,7 @@ impl Ratio {
     /// # Panics
     ///
     /// If `denom` is zero.
+    #[inline]
     pub fn new(numer: i128, denom: i128) -> Self {
         assert!(denom != 0, "Ratio with a zero denominator");
         let g = gcd(numer, denom);
@@ -68,6 +69,7 @@ impl Ratio {
     /// # Panics
     ///
     /// If `self` is zero.
+    #[inline]
     pub fn recip(self) -> Self {
         Self::new(self.denom, self.numer)
     }
@@ -155,6 +157,7 @@ impl From<usize> for Ratio {
 }
 
 impl Ord for Ratio {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         // Both denominators are positive, so cross-multiplying keeps the order.
         (self.numer * other.denom).cmp(&(other.numer * self.denom))
@@ -162,6 +165,7 @@ impl Ord for Ratio {
 }
 
 impl PartialOrd for Ratio {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -211,6 +215,7 @@ impl FromStr for Ratio {
 
 impl ops::Add for Ratio {
     type Output = Self;
+    #[inline]
     fn add(self, rhs: Self) -> Self::Output {
         Self::new(
             self.numer * rhs.denom + rhs.numer * self.denom,
@@ -221,6 +226,7 @@ impl ops::Add for Ratio {
 
 impl ops::Sub for Ratio {
     type Output = Self;
+    #[inline]
     fn sub(self, rhs: Self) -> Self::Output {
         self + -rhs
     }
@@ -228,6 +234,7 @@ impl ops::Sub for Ratio {
 
 impl ops::Mul for Ratio {
     type Output = Self;
+    #[inline]
     fn mul(self, rhs: Self) -> Self::Output {
         Self::new(self.numer * rhs.numer, self.denom * rhs.denom)
     }
@@ -238,6 +245,7 @@ impl ops::Mul for Ratio {
 /// If `rhs` is zero.
 impl ops::Div for Ratio {
     type Output = Self;
+    #[inline]
     fn div(self, rhs: Self) -> Self::Output {
         assert!(!rhs.is_zero(), "division of a Ratio by zero");
         Self::new(self.numer * rhs.denom, self.denom * rhs.numer)
@@ -252,6 +260,7 @@ impl ops::Div for Ratio {
 /// If `rhs` is zero.
 impl ops::Rem for Ratio {
     type Output = Self;
+    #[inline]
     fn rem(self, rhs: Self) -> Self::Output {
         let quotient = self / rhs;
         // `i128` division truncates towards zero.
@@ -262,6 +271,7 @@ impl ops::Rem for Ratio {
 
 impl ops::Neg for Ratio {
     type Output = Self;
+    #[inline]
     fn neg(self) -> Self::Output {
         Self {
             numer: -self.numer,
@@ -271,26 +281,45 @@ impl ops::Neg for Ratio {
 }
 
 impl ops::AddAssign for Ratio {
+    #[inline]
     fn add_assign(&mut self, rhs: Self) {
         *self = *self + rhs;
     }
 }
 
 impl ops::SubAssign for Ratio {
+    #[inline]
     fn sub_assign(&mut self, rhs: Self) {
         *self = *self - rhs;
     }
 }
 
 impl ops::MulAssign for Ratio {
+    #[inline]
     fn mul_assign(&mut self, rhs: Self) {
         *self = *self * rhs;
     }
 }
 
+/// # Panics
+///
+/// If `rhs` is zero.
 impl ops::DivAssign for Ratio {
+    #[inline]
     fn div_assign(&mut self, rhs: Self) {
         *self = *self / rhs;
+    }
+}
+
+/// The same remainder as [`%`](ops::Rem), in place.
+///
+/// # Panics
+///
+/// If `rhs` is zero.
+impl ops::RemAssign for Ratio {
+    #[inline]
+    fn rem_assign(&mut self, rhs: Self) {
+        *self = *self % rhs;
     }
 }
 
@@ -357,6 +386,13 @@ mod tests {
         }
         // 7/2 = 1 * 5/2 + 1
         assert_eq!(r(7, 2) % r(5, 2), Ratio::ONE);
+
+        let mut x = r(7, 2);
+        x %= r(5, 2);
+        assert_eq!(x, Ratio::ONE);
+        let mut y = Ratio::from(-7);
+        y %= Ratio::from(2);
+        assert_eq!(y, Ratio::from(-1));
     }
 
     #[test]
