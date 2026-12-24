@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     hash::Hash,
     iter,
@@ -209,6 +210,92 @@ pub fn dijkstra_path<N: Copy + Eq + Hash, I: IntoIterator<Item = (N, C)>, C: Num
     None
 }
 
+/// The cheapest path from `start` to the nearest (by cost) node satisfying
+/// `is_goal`, with its total cost, or `None` if no such node is reachable.
+///
+/// Like [`dijkstra_path`], but guided by `heuristic`, an estimate of the cost
+/// left from a node to the nearest goal, so that it looks at fewer nodes. With
+/// a heuristic of zero it explores exactly as Dijkstra does.
+///
+/// The path includes both `start` and the goal. If `start` is itself a goal, the
+/// result is `(zero, [start])`. Edge costs must not be negative.
+///
+/// # The heuristic
+///
+/// - It must be *admissible*: never more than the true cheapest cost from the
+///   node to a goal. Otherwise the result may not be the cheapest. Distances
+///   that ignore walls, such as [`manhattan`](crate::math::Vector::manhattan)
+///   on a grid, usually are.
+/// - If it is also *consistent*, `h(a) <= cost(a, b) + h(b)` for every edge,
+///   each node is expanded at most once. That's faster, but not required:
+///   a node whose cost improves later is expanded again.
+/// - It is called once each time a node is queued with a better cost, not for
+///   every edge looked at.
+/// - States that can't reach a goal are best left out of `successors`
+///   entirely, rather than given a huge heuristic.
+///
+/// When two nodes have the same estimated total, the one with the higher cost
+/// so far, so the closer one to a goal, is expanded first. On open grids,
+/// where many nodes tie, this keeps the search to a single path.
+///
+/// # Nodes that aren't `Copy`
+///
+/// Give each state an id with an [`Interner`](super::Interner) and search on
+/// the ids. If `successors` interns new states while `heuristic` reads them,
+/// keep the interner in a `RefCell`, and have `successors` collect into a `Vec`
+/// so that its mutable borrow ends before `heuristic` is called.
+pub fn astar_path<N, I, C>(
+    start: N,
+    mut successors: impl FnMut(&N) -> I,
+    mut heuristic: impl FnMut(&N) -> C,
+    mut is_goal: impl FnMut(&N) -> bool,
+) -> Option<(C, Vec<N>)>
+where
+    N: Copy + Eq + Hash,
+    I: IntoIterator<Item = (N, C)>,
+    C: Num + Ord + Copy,
+{
+    // The cheapest known cost from `start`, `g`, of each node seen so far.
+    let mut costs: HashMap<N, C> = HashMap::from([(start, C::zero())]);
+    // Keyed by `(g + h, Reverse(g), counter)`: the lowest estimated total
+    // first, then on a tie the highest `g`, then the order of insertion. The
+    // counter keeps keys unique, so `N` needs no `Ord`.
+    let mut queue: BTreeMap<(C, Reverse<C>, usize), N> =
+        BTreeMap::from([((heuristic(&start), Reverse(C::zero()), 0), start)]);
+    let mut counter: usize = 0;
+    let mut parents = HashMap::new();
+
+    // There is deliberately no closed set. With an admissible heuristic that
+    // isn't consistent, a node can be expanded before its cheapest path is
+    // known; when that path turns up, the node is queued and expanded again.
+    // Skipping already expanded nodes would return a more expensive path.
+    while let Some(((_, Reverse(g), _), node)) = queue.pop_first() {
+        // A cheaper entry for `node` was queued after this one: this entry is
+        // stale.
+        if g > costs[&node] {
+            continue;
+        }
+
+        // Checked when popped, not when discovered: only then is `g` final.
+        if is_goal(&node) {
+            return Some((g, rebuild_path(&parents, node)));
+        }
+
+        for (next, edge_cost) in successors(&node) {
+            let g_next = g + edge_cost;
+            if costs.get(&next).is_none_or(|&known| g_next < known) {
+                let f = g_next + heuristic(&next);
+                counter += 1;
+                queue.insert((f, Reverse(g_next), counter), next);
+                costs.insert(next, g_next);
+                parents.insert(next, node);
+            }
+        }
+    }
+
+    None
+}
+
 /// Follows `parents` back from `end` to the node with no parent, and returns that
 /// path in forward order.
 fn rebuild_path<N: Copy + Eq + Hash>(parents: &HashMap<N, N>, end: N) -> Vec<N> {
@@ -224,7 +311,14 @@ fn rebuild_path<N: Copy + Eq + Hash>(parents: &HashMap<N, N>, end: N) -> Vec<N> 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+    use crate::{
+        Grid,
+        graph::Interner,
+        math::{Vec2, Vector},
+    };
 
     /// A successor function over a fixed list of weighted, directed edges.
     fn edges(list: &[(char, char, u32)]) -> impl FnMut(&char) -> Vec<(char, u32)> + '_ {
@@ -308,5 +402,177 @@ mod tests {
     fn dijkstra_path_unreachable_goal() {
         let path = dijkstra_path('S', edges(&[('S', 'A', 1), ('B', 'G', 1)]), |&n| n == 'G');
         assert_eq!(path, None);
+    }
+
+    #[test]
+    fn astar_with_zero_heuristic_matches_dijkstra() {
+        // The graphs of the `dijkstra_path` tests above, plus one where the
+        // direct edge is the cheapest.
+        // Weighted, directed edges, and the goals.
+        type Case = (&'static [(char, char, u32)], &'static [char]);
+        let cases: [Case; 6] = [
+            (&[('S', 'G', 10), ('S', 'B', 1), ('B', 'G', 1)], &['G']),
+            (
+                &[('S', 'A', 10), ('S', 'B', 1), ('B', 'A', 1), ('A', 'C', 1)],
+                &['C'],
+            ),
+            (&[('S', 'X', 5), ('S', 'Y', 3)], &['X', 'Y']),
+            (&[('S', 'A', 1)], &['S']),
+            (&[('S', 'A', 1), ('B', 'G', 1)], &['G']),
+            (
+                &[('S', 'G', 2), ('S', 'A', 1), ('A', 'B', 1), ('B', 'G', 1)],
+                &['G'],
+            ),
+        ];
+        for (graph, goals) in cases {
+            let is_goal = |n: &char| goals.contains(n);
+            assert_eq!(
+                astar_path('S', edges(graph), |_| 0, is_goal),
+                dijkstra_path('S', edges(graph), is_goal),
+                "{graph:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn astar_reexpands_a_node_with_an_inconsistent_heuristic() {
+        // h(A) = 4 is admissible (A is 4 from G) but not consistent: A->B costs
+        // 1 and h(B) = 0. B is first expanded at cost 3, straight from S, then
+        // improved to 2 through A, and must be expanded again. A closed set
+        // would give 6.
+        let h = |&n: &char| if n == 'A' { 4 } else { 0 };
+        let path = astar_path(
+            'S',
+            edges(&[('S', 'A', 1), ('S', 'B', 3), ('A', 'B', 1), ('B', 'G', 3)]),
+            h,
+            |&n| n == 'G',
+        );
+        assert_eq!(path, Some((5, vec!['S', 'A', 'B', 'G'])));
+    }
+
+    #[test]
+    fn astar_start_is_goal() {
+        let path = astar_path('S', edges(&[('S', 'A', 1)]), |_| 7, |&n| n == 'S');
+        assert_eq!(path, Some((0, vec!['S'])));
+    }
+
+    #[test]
+    fn astar_unreachable_goal() {
+        let path = astar_path(
+            'S',
+            edges(&[('S', 'A', 1), ('B', 'G', 1)]),
+            |_| 0,
+            |&n| n == 'G',
+        );
+        assert_eq!(path, None);
+    }
+
+    #[test]
+    fn astar_on_a_maze_matches_bfs() {
+        let maze: Grid<char> = "\
+            S..#....\n\
+            .#.#.##.\n\
+            .#...#..\n\
+            .####.#.\n\
+            ......#G\n"
+            .parse()
+            .unwrap();
+        let find = |c| maze.indexed_iter().find(|&(_, &x)| x == c).unwrap().0;
+        let (start, goal) = (find('S'), find('G'));
+        let open = |pos: &Vec2<usize>| {
+            Vec2::<isize>::directions4()
+                .into_iter()
+                .filter_map(|d| maze.offset(*pos, d))
+                .filter(|&p| maze[p] != '#')
+                .collect::<Vec<_>>()
+        };
+
+        let (cost, path) = astar_path(
+            start,
+            |p| open(p).into_iter().map(|q| (q, 1u32)),
+            |p| u32::try_from(p.manhattan(goal)).unwrap(),
+            |&p| p == goal,
+        )
+        .unwrap();
+        let shortest = bfs_path(start, open, |&p| p == goal).unwrap();
+
+        assert_eq!(cost as usize, shortest.len() - 1);
+        assert_eq!(path.len(), shortest.len());
+        assert_eq!((path[0], path[path.len() - 1]), (start, goal));
+        // Each step moves to an open neighbour.
+        assert!(path.windows(2).all(|w| open(&w[0]).contains(&w[1])));
+    }
+
+    #[test]
+    fn astar_tie_break_follows_a_single_path() {
+        // On an open 10×10 grid with the exact Manhattan heuristic, every cell
+        // of the rectangle has the same estimated total, 18. Preferring the
+        // highest cost so far expands exactly the 18 cells of one path before
+        // the goal; without it, the search spreads over the rectangle.
+        let goal = Vector([9i32, 9]);
+        let mut expanded = 0;
+        let (cost, path) = astar_path(
+            Vector([0i32, 0]),
+            |p| {
+                expanded += 1;
+                p.neighbours4()
+                    .into_iter()
+                    .filter(|q| q.0.iter().all(|c| (0..10).contains(c)))
+                    .map(|q| (q, 1u32))
+            },
+            |p| u32::try_from(p.manhattan(goal)).unwrap(),
+            |&p| p == goal,
+        )
+        .unwrap();
+
+        assert_eq!(cost, 18);
+        assert_eq!(path.len(), 19);
+        assert_eq!(expanded, 18);
+    }
+
+    #[test]
+    fn astar_on_interned_states() {
+        // States that aren't `Copy`, searched by id, as the docs describe. Each
+        // step adds 1 to one counter, so the cheapest cost is the total gap.
+        let start: Vec<u16> = vec![0, 0, 0];
+        let goal: Vec<u16> = vec![2, 3, 1];
+        let states: RefCell<Interner<[u16]>> = RefCell::new(Interner::new());
+        let start_id = states.borrow_mut().intern(&start);
+        let goal_id = states.borrow_mut().intern(&goal);
+
+        let successors = |&id: &usize| {
+            let state = states.borrow().value_unchecked(id).to_vec();
+            let mut states = states.borrow_mut();
+            (0..state.len())
+                .filter(|&i| state[i] < goal[i])
+                .map(|i| {
+                    let mut next = state.clone();
+                    next[i] += 1;
+                    (states.intern_owned(next), 1u32)
+                })
+                .collect::<Vec<_>>()
+        };
+        let heuristic = |&id: &usize| {
+            let states = states.borrow();
+            let state = states.value_unchecked(id);
+            state
+                .iter()
+                .zip(&goal)
+                .map(|(&a, &b)| u32::from(b - a))
+                .sum()
+        };
+
+        let (cost, path) =
+            astar_path(start_id, successors, heuristic, |&id| id == goal_id).unwrap();
+
+        assert_eq!(cost, 6);
+        let states = states.borrow();
+        assert_eq!(states.value_unchecked(path[0]), start);
+        assert_eq!(states.value_unchecked(*path.last().unwrap()), goal);
+        // Every step raises exactly one counter by one.
+        assert!(path.windows(2).all(|w| {
+            let (a, b) = (states.value_unchecked(w[0]), states.value_unchecked(w[1]));
+            a.iter().zip(b).map(|(&x, &y)| y - x).sum::<u16>() == 1
+        }));
     }
 }
