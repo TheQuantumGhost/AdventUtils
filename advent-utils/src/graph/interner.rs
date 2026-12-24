@@ -11,7 +11,7 @@ use std::{borrow::Borrow, collections::HashMap, hash::Hash, ops::Index, rc::Rc};
 ///
 /// Each value is stored once, in an [`Rc`] shared by the lookup table and the
 /// list of ids. This makes an interner neither `Send` nor `Sync`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Interner<T: ?Sized + Eq + Hash = str> {
     ids: HashMap<Rc<T>, usize>,
     names: Vec<Rc<T>>,
@@ -24,6 +24,15 @@ impl<T: ?Sized + Eq + Hash> Default for Interner<T> {
         Self {
             ids: HashMap::default(),
             names: Vec::default(),
+        }
+    }
+}
+
+impl<T: ?Sized + Eq + Hash> Clone for Interner<T> {
+    fn clone(&self) -> Self {
+        Self {
+            ids: self.ids.clone(),
+            names: self.names.clone(),
         }
     }
 }
