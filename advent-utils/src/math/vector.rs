@@ -166,8 +166,68 @@ impl<T: Num, const N: usize> Vector<T, N> {
         self.0
             .into_iter()
             .zip(rhs.0)
+            .fold(T::zero(), |acc, (a, b)| acc + abs_dif(a, b))
+    }
+
+    /// The squared length: the sum of the squared components, or
+    /// `self.dot(self)`.
+    ///
+    /// It's [`dist_sq`](Self::dist_sq) from the origin, and has the same
+    /// overflow caveat.
+    pub fn norm_sq(self) -> T
+    where
+        T: Clone,
+    {
+        self.clone().dot(self)
+    }
+
+    /// The squared straight-line (Euclidean) distance: the sum of the squared
+    /// differences between the components.
+    ///
+    /// Comparing squared distances orders points the same way as comparing the
+    /// distances themselves, and stays exact for integers, so this is what to
+    /// sort or compare by. For the distance itself, take the square root at
+    /// the call site, as in `(d as f64).sqrt()`.
+    ///
+    /// Each difference is computed as in [`manhattan`](Self::manhattan) before
+    /// being squared, so this also works for unsigned components.
+    ///
+    /// # Overflow
+    ///
+    /// Every squared difference, and their sum, must fit in `T`. With
+    /// coordinates up to about 10⁵ in 3D, the sum reaches about 3×10¹⁰, which
+    /// is more than `i32::MAX` and `u32::MAX`: use `i64` or `u64`. In a debug
+    /// build an overflow panics; in a release build it wraps silently.
+    pub fn dist_sq(self, rhs: Self) -> T
+    where
+        T: Clone + PartialOrd,
+    {
+        self.0
+            .into_iter()
+            .zip(rhs.0)
             .fold(T::zero(), |acc, (a, b)| {
-                acc + if a > b { a - b } else { b - a }
+                let d = abs_dif(a, b);
+                acc + d.clone() * d
+            })
+    }
+
+    /// The largest absolute difference between matching components: the
+    /// number of king moves between two points, or of
+    /// [`neighbours8`](Vector::neighbours8) steps in 2D.
+    ///
+    /// Each difference is computed as in [`manhattan`](Self::manhattan), so
+    /// this also works for unsigned components. A vector with no components
+    /// (`N == 0`) gives zero.
+    pub fn chebyshev(self, rhs: Self) -> T
+    where
+        T: PartialOrd,
+    {
+        self.0
+            .into_iter()
+            .zip(rhs.0)
+            .fold(T::zero(), |acc, (a, b)| {
+                let d = abs_dif(a, b);
+                if d > acc { d } else { acc }
             })
     }
 }
@@ -199,6 +259,12 @@ fn try_array_from_fn<T, E, const N: usize>(
         Some(e) => Err(e),
         None => Ok(out.map(|t| t.expect("no error, so every element was built"))),
     }
+}
+
+/// `|a - b|`, computed as whichever of `a - b` and `b - a` is non-negative, so
+/// it also works for unsigned numbers.
+fn abs_dif<T: Num + PartialOrd>(a: T, b: T) -> T {
+    if a > b { a - b } else { b - a }
 }
 
 /// One of the 8 symmetries of the square: an optional mirror (`y -> -y`), then a
@@ -499,6 +565,61 @@ mod tests {
     fn manhattan() {
         assert_eq!(Vector([1, 5]).manhattan(Vector([4, 1])), 7);
         assert_eq!(Vector([1u32, 5, 0]).manhattan(Vector([4, 1, 2])), 9);
+    }
+
+    #[test]
+    fn dist_sq() {
+        // 3² + 4² + 0²
+        assert_eq!(Vector([1, 2, 3]).dist_sq(Vector([4, 6, 3])), 25);
+        // Unsigned, with a > b on one axis and a < b on the other: neither
+        // difference may underflow.
+        assert_eq!(Vector([4u32, 2]).dist_sq(Vector([1, 6])), 25);
+        assert_eq!(Vector([7, -2]).dist_sq(Vector([7, -2])), 0);
+    }
+
+    #[test]
+    fn dist_sq_fits_day_8_sized_coordinates_in_i64() {
+        // About 3×10¹⁰: more than u32::MAX, so this only works in a 64-bit type.
+        let far = Vector([100_000i64, 100_000, 100_000]);
+        assert_eq!(Vector::zero().dist_sq(far), 30_000_000_000);
+    }
+
+    #[test]
+    fn chebyshev() {
+        assert_eq!(Vector([1, 5]).chebyshev(Vector([4, 1])), 4);
+        assert_eq!(Vector([0, 0, 0]).chebyshev(Vector([-2, 7, 3])), 7);
+        assert_eq!(Vector([4u32, 2]).chebyshev(Vector([1, 6])), 4);
+        assert_eq!(Vector::<i32, 0>([]).chebyshev(Vector([])), 0);
+    }
+
+    #[test]
+    fn chebyshev_counts_neighbours8_steps() {
+        let p = Vector([3, -1]);
+        assert!(p.neighbours8().iter().all(|&q| q.chebyshev(p) == 1));
+    }
+
+    #[test]
+    fn norm_sq() {
+        assert_eq!(Vector([3, 4]).norm_sq(), 25);
+        assert_eq!(Vector([-3, 4]).norm_sq(), 25);
+        assert_eq!(Vector([2u8, 1, 2]).norm_sq(), 9);
+
+        let v = Vector([5, -7, 2]);
+        assert_eq!(v.norm_sq(), Vector::zero().dist_sq(v));
+    }
+
+    #[test]
+    fn distances_are_symmetric() {
+        let pairs = [
+            (Vector([1, 5, -3]), Vector([4, 1, 2])),
+            (Vector([0, 0, 0]), Vector([-6, 2, 9])),
+            (Vector([2, 2, 2]), Vector([2, 2, 2])),
+        ];
+        for (a, b) in pairs {
+            assert_eq!(a.manhattan(b), b.manhattan(a));
+            assert_eq!(a.dist_sq(b), b.dist_sq(a));
+            assert_eq!(a.chebyshev(b), b.chebyshev(a));
+        }
     }
 
     #[test]
