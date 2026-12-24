@@ -11,6 +11,8 @@ pub struct Vector<T: Num, const N: usize>(pub [T; N]);
 
 /// A two-dimensional [`Vector`].
 pub type Vec2<T> = Vector<T, 2>;
+/// A three-dimensional [`Vector`].
+pub type Vec3<T> = Vector<T, 3>;
 
 impl<T: Num> Vector<T, 3> {
     /// The first component.
@@ -27,6 +29,92 @@ impl<T: Num> Vector<T, 3> {
     #[inline]
     pub const fn z(&self) -> &T {
         &self.0[2]
+    }
+
+    /// The cross product: a vector perpendicular to both `self` and `rhs`,
+    /// following the right-hand rule, whose length is the area of the
+    /// parallelogram they span.
+    ///
+    /// It's zero when the two are parallel, and `a.cross(b) == -b.cross(a)`.
+    /// Requires [`Signed`] components: on unsigned ones most inputs would
+    /// underflow.
+    pub fn cross(self, rhs: Self) -> Self
+    where
+        T: Signed + Clone,
+    {
+        let Vector([x1, y1, z1]) = self;
+        let Vector([x2, y2, z2]) = rhs;
+        let x = y1.clone() * z2.clone() - z1.clone() * y2.clone();
+        let y = z1 * x2.clone() - x1.clone() * z2;
+        let z = x1 * y2 - y1 * x2;
+        Vector([x, y, z])
+    }
+
+    /// The 6 unit steps along the axes: `+x`, `-x`, `+y`, `-y`, `+z`, `-z`.
+    ///
+    /// Each step is next to its opposite, so `d[i ^ 1] == -d[i]`. Unlike
+    /// [`directions4`](Vector::directions4), they aren't in a turning order:
+    /// 3D has no natural one.
+    pub fn directions6() -> [Self; 6]
+    where
+        T: Signed,
+    {
+        let (o, i) = (T::zero, T::one);
+
+        [
+            Self([i(), o(), o()]),
+            Self([-i(), o(), o()]),
+            Self([o(), i(), o()]),
+            Self([o(), -i(), o()]),
+            Self([o(), o(), i()]),
+            Self([o(), o(), -i()]),
+        ]
+    }
+
+    /// The 26 steps to the cells around a cube, diagonals included: every
+    /// offset with components in `{-1, 0, 1}` except zero.
+    ///
+    /// They're in lexicographic `(x, y, z)` order, from `(-1, -1, -1)` to
+    /// `(1, 1, 1)`.
+    pub fn directions26() -> [Self; 26]
+    where
+        T: Signed,
+    {
+        let d = |d| match d {
+            0 => -T::one(),
+            1 => T::zero(),
+            _ => T::one(),
+        };
+
+        std::array::from_fn(|i| {
+            let k = if i < 13 { i } else { i + 1 };
+            let x = k / 9;
+            let y = k / 3 % 3;
+            let z = k % 3;
+
+            Vector([d(x), d(y), d(z)])
+        })
+    }
+
+    /// The 6 points one step away along the axes, in the order of
+    /// [`directions6`](Self::directions6).
+    ///
+    /// Works as the `successors` of a [search](crate::graph::search) over
+    /// unbounded space; filter it to stay inside a region.
+    pub fn neighbours6(self) -> [Self; 6]
+    where
+        T: Signed + Clone,
+    {
+        Self::directions6().map(|d| self.clone() + d)
+    }
+
+    /// The 26 points around this one, diagonals included, in the order of
+    /// [`directions26`](Self::directions26).
+    pub fn neighbours26(self) -> [Self; 26]
+    where
+        T: Signed + Clone,
+    {
+        Self::directions26().map(|d| self.clone() + d)
     }
 }
 
@@ -144,6 +232,28 @@ impl<T: Num, const N: usize> Vector<T, N> {
     /// after it.
     pub fn try_map<U: Num, E, F: FnMut(T) -> Result<U, E>>(self, f: F) -> Result<Vector<U, N>, E> {
         try_map_array(self.0, f).map(Vector)
+    }
+
+    /// Converts each component with [`From`], such as `i32` to `i64`, or an
+    /// integer to a [`Ratio`](super::Ratio).
+    ///
+    /// This is a method rather than a `From` impl between vectors, because a
+    /// generic `impl From<Vector<U, N>> for Vector<T, N>` would clash with
+    /// core's `impl<T> From<T> for T` when `U` is `T`. For the same reason
+    /// there's [`try_cast`](Self::try_cast) instead of a `TryFrom` impl.
+    pub fn cast<U: Num + From<T>>(self) -> Vector<U, N> {
+        self.map(U::from)
+    }
+
+    /// Converts each component with [`TryFrom`], such as `usize` to `isize`,
+    /// which std only offers as `TryFrom`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the first component that doesn't convert; the
+    /// components after it aren't tried.
+    pub fn try_cast<U: Num + TryFrom<T>>(self) -> Result<Vector<U, N>, U::Error> {
+        self.try_map(U::try_from)
     }
 
     /// The dot product: the sum of the products of matching components.
@@ -415,6 +525,11 @@ impl<T: Num, const N: usize> From<[T; N]> for Vector<T, N> {
 impl<T: Num> From<(T, T)> for Vector<T, 2> {
     fn from(value: (T, T)) -> Self {
         Self([value.0, value.1])
+    }
+}
+impl<T: Num> From<(T, T, T)> for Vector<T, 3> {
+    fn from(value: (T, T, T)) -> Self {
+        Self([value.0, value.1, value.2])
     }
 }
 
@@ -709,5 +824,110 @@ mod tests {
         .sum();
         // (0,0); (1,0), (0,1); (2,0), (1,1), (0,2)
         assert_eq!(close, 6);
+    }
+
+    #[test]
+    fn vec3_from_tuple_and_parse() {
+        assert_eq!(Vec3::from((1, 2, 3)), Vector([1, 2, 3]));
+        // A line in the format of 2025 day 8.
+        assert_eq!(
+            "162,817,812".parse::<Vec3<i64>>(),
+            Ok(Vector([162, 817, 812]))
+        );
+    }
+
+    #[test]
+    fn cross_of_the_axes() {
+        let [x, y, z] = [Vector([1, 0, 0]), Vector([0, 1, 0]), Vector([0, 0, 1])];
+        assert_eq!(x.cross(y), z);
+        assert_eq!(y.cross(z), x);
+        assert_eq!(z.cross(x), y);
+    }
+
+    #[test]
+    fn cross_is_anticommutative_and_perpendicular() {
+        let a = Vector([2i64, -3, 5]);
+        let b = Vector([-1, 4, 7]);
+        let c = a.cross(b);
+
+        assert_eq!(c, Vector([-41, -19, 5]));
+        assert_eq!(b.cross(a), -c);
+        assert_eq!(c.dot(a), 0);
+        assert_eq!(c.dot(b), 0);
+        // Parallel vectors give zero.
+        assert!(a.cross(a * 3).is_zero());
+    }
+
+    #[test]
+    fn directions6_are_the_axis_steps_in_opposite_pairs() {
+        let d6 = Vec3::<i32>::directions6();
+        let zero = Vec3::zero();
+
+        for (i, d) in d6.iter().enumerate() {
+            assert_eq!(d.manhattan(zero), 1);
+            assert_eq!(d6[i ^ 1], -*d);
+            assert_eq!(d6.iter().filter(|e| *e == d).count(), 1);
+        }
+        assert_eq!(d6[0], Vector([1, 0, 0]));
+        assert_eq!(d6[2], Vector([0, 1, 0]));
+        assert_eq!(d6[4], Vector([0, 0, 1]));
+    }
+
+    #[test]
+    fn directions26_surround_a_cube() {
+        let d26 = Vec3::<i32>::directions26();
+        let zero = Vec3::zero();
+
+        assert!(d26.iter().all(|d| !d.is_zero() && d.chebyshev(zero) == 1));
+        // Strictly increasing, so sorted and distinct.
+        assert!(d26.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(d26[0], Vector([-1, -1, -1]));
+        assert_eq!(d26[25], Vector([1, 1, 1]));
+        assert!(Vec3::directions6().iter().all(|d| d26.contains(d)));
+    }
+
+    #[test]
+    fn neighbours3d() {
+        let p = Vector([5i64, -3, 0]);
+        assert_eq!(p.neighbours6()[3], Vector([5, -4, 0]));
+        assert!(p.neighbours6().iter().all(|&q| q.manhattan(p) == 1));
+        assert!(p.neighbours26().iter().all(|&q| q.chebyshev(p) == 1));
+        assert!(!p.neighbours26().contains(&p));
+    }
+
+    #[test]
+    fn cast() {
+        assert_eq!(Vector([1i32, -2]).cast::<i64>(), Vector([1i64, -2]));
+        assert_eq!(Vector([3u8, 4]).cast::<usize>(), Vector([3usize, 4]));
+        assert_eq!(
+            Vector([1, -2]).cast::<crate::math::Ratio>(),
+            Vector([crate::math::Ratio::from(1), crate::math::Ratio::from(-2)])
+        );
+    }
+
+    #[test]
+    fn try_cast() {
+        assert_eq!(
+            Vector([3usize, 4]).try_cast::<isize>(),
+            Ok(Vector([3isize, 4]))
+        );
+        assert!(Vector([2isize, -1]).try_cast::<usize>().is_err());
+        assert!(Vector([7i64, 300]).try_cast::<u8>().is_err());
+
+        // The target type can come from the context instead of a turbofish.
+        let p: Result<Vec2<isize>, _> = Vector([1usize, 2]).try_cast();
+        assert_eq!(p, Ok(Vector([1, 2])));
+    }
+
+    #[test]
+    #[expect(
+        clippy::unnecessary_fallible_conversions,
+        reason = "the point is to call TryFrom::try_from through the type"
+    )]
+    fn try_cast_does_not_hide_try_from() {
+        // An inherent method named `try_from` would make this call resolve to it
+        // and fail to compile.
+        let v: Result<Vec2<i32>, _> = Vector::try_from([1, 2]);
+        assert_eq!(v, Ok(Vector([1, 2])));
     }
 }
